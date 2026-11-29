@@ -26,8 +26,6 @@ public class SocketServerMain {
     public static final int SOCKET_PORT = 9090;
 
     private final Set<ClientHandler> clients = ConcurrentHashMap.newKeySet();
-    private final Map<String, Long> clubTrackStartMs = new ConcurrentHashMap<>();
-    private final Map<String, String> clubLastTrackId = new ConcurrentHashMap<>();
     private final ObjectMapper mapper = new ObjectMapper();
     private final RmiClientHelper rmiHelper;
 
@@ -80,35 +78,18 @@ public class SocketServerMain {
                 TrackDTO track = club.getCurrentTrack();
 
                 if (track == null) {
-                    clubTrackStartMs.remove(clubId);
-                    clubLastTrackId.remove(clubId);
                     continue;
                 }
 
-                long now = System.currentTimeMillis();
-                String prevTrackId = clubLastTrackId.get(clubId);
-                int elapsed;
-                if (!track.getId().equals(prevTrackId)) {
-                    clubLastTrackId.put(clubId, track.getId());
-                    clubTrackStartMs.put(clubId, now);
-                    elapsed = 0;
-                } else {
-                    long startMs = clubTrackStartMs.computeIfAbsent(clubId, k -> now);
-                    elapsed = (int) Math.max(0L, (now - startMs) / 1000L);
-                }
-
+                int elapsed = club.getElapsedSec();
                 if (elapsed >= track.getDurationSec()) {
-                    PlaybackStateDTO nextState = rmi.advanceTrack(clubId);
-                    clubTrackStartMs.put(clubId, now);
-                    if (nextState.getCurrentTrack() != null) {
-                        clubLastTrackId.put(clubId, nextState.getCurrentTrack().getId());
+                    PlaybackStateDTO nextState = rmi.advanceTrack(clubId, track.getId());
+                    if (nextState.getCurrentTrack() == null) {
+                        broadcastSystemMessage(clubId, "Queue finished. Suggest a song to keep the party going.");
+                    } else if (!track.getId().equals(nextState.getCurrentTrack().getId())) {
                         broadcastSystemMessage(clubId, "Now playing: "
                                 + nextState.getCurrentTrack().getTitle()
                                 + " - " + nextState.getCurrentTrack().getArtist());
-                    } else {
-                        clubLastTrackId.remove(clubId);
-                        clubTrackStartMs.remove(clubId);
-                        broadcastSystemMessage(clubId, "Queue finished. Suggest a song to keep the party going.");
                     }
                     broadcastEvent("SYNC_TICK", clubId, nextState);
                 } else {
@@ -127,10 +108,6 @@ public class SocketServerMain {
             System.err.println("[SyncClock] RMI tick error: " + e.getMessage());
             rmiHelper.invalidate();
         }
-    }
-
-    public void resetClubTimer(String clubId) {
-        clubTrackStartMs.put(clubId, System.currentTimeMillis());
     }
 
     public void broadcastSystemMessage(String clubId, String text) {

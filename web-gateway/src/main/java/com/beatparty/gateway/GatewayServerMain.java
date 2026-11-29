@@ -42,6 +42,30 @@ public class GatewayServerMain {
             config.bundledPlugins.enableCors(cors -> cors.addRule(rule -> rule.anyHost()));
         });
 
+        app.exception(com.fasterxml.jackson.core.JsonProcessingException.class, (e, ctx) -> {
+            ctx.status(400).json(Map.of("error", "Invalid JSON payload"));
+        });
+
+        app.exception(RemoteException.class, (e, ctx) -> {
+            String msg = e.getMessage() != null ? e.getMessage() : "RMI error";
+            boolean clientError = msg.contains("not found") || msg.contains("required")
+                    || msg.contains("empty") || msg.contains("full")
+                    || msg.contains("Unsupported") || msg.contains("must be");
+            ctx.status(clientError ? 400 : 502).json(Map.of("error", msg));
+        });
+
+        app.exception(com.fasterxml.jackson.core.JsonProcessingException.class, (e, ctx) -> {
+            ctx.status(400).json(Map.of("error", "Invalid JSON payload"));
+        });
+
+        app.exception(RemoteException.class, (e, ctx) -> {
+            String msg = e.getMessage() != null ? e.getMessage() : "RMI error";
+            boolean clientError = msg.contains("not found") || msg.contains("required")
+                    || msg.contains("empty") || msg.contains("full")
+                    || msg.contains("Unsupported") || msg.contains("must be");
+            ctx.status(clientError ? 400 : 502).json(Map.of("error", msg));
+        });
+
         app.exception(Exception.class, (e, ctx) -> {
             ctx.status(500).json(Map.of("error", e.getMessage() != null ? e.getMessage() : "Internal server error"));
         });
@@ -216,18 +240,22 @@ public class GatewayServerMain {
         if (clubId != null && !clubId.isBlank()) {
             Map<String, WsContext> sessions = roomSessions.get(clubId);
             if (sessions != null) {
-                for (WsContext ctx : sessions.values()) {
+                for (Map.Entry<String, WsContext> entry : sessions.entrySet()) {
                     try {
-                        ctx.send(jsonPayload);
-                    } catch (Exception ignored) {}
+                        entry.getValue().send(jsonPayload);
+                    } catch (Exception e) {
+                        sessions.remove(entry.getKey());
+                    }
                 }
             }
         }
         if (!jsonPayload.contains("\"SYNC_TICK\"")) {
-            for (WsContext ctx : lobbySessions.values()) {
+            for (Map.Entry<String, WsContext> entry : lobbySessions.entrySet()) {
                 try {
-                    ctx.send(jsonPayload);
-                } catch (Exception ignored) {}
+                    entry.getValue().send(jsonPayload);
+                } catch (Exception e) {
+                    lobbySessions.remove(entry.getKey());
+                }
             }
         }
     }

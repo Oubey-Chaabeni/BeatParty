@@ -13,10 +13,17 @@ import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.net.Socket;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class ClientHandler implements Runnable {
@@ -25,6 +32,9 @@ public class ClientHandler implements Runnable {
     private final SocketServerMain server;
     private final RmiClientHelper rmiHelper;
     private final ObjectMapper mapper = new ObjectMapper();
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(4))
+            .build();
 
     private volatile PrintWriter out;
     private final Set<String> subscribedClubs = ConcurrentHashMap.newKeySet();
@@ -140,7 +150,6 @@ public class ClientHandler implements Runnable {
                             : null;
 
                     if (previousTrackId != null && !previousTrackId.equals(newTrackId)) {
-                        server.resetClubTimer(clubId);
                         sendSystemChat(clubId, "@" + sender + " triggered the final skip vote. Advancing track.");
                     } else {
                         sendSystemChat(clubId, "@" + sender + " voted to skip ("
@@ -203,12 +212,52 @@ public class ClientHandler implements Runnable {
             }
             case "/suggest" -> {
                 if (arg.isBlank()) {
-                    sendSystemChat(clubId, "Usage: /suggest <song name> (or pick a track from the Search bar above).");
-                } else {
-                    sendSystemChat(clubId, "@" + sender + " suggested \"" + arg + "\" — search it above to add to queue.");
+                    sendSystemChat(clubId, "Usage: /suggest <song name>");
+                    return;
                 }
+                CompletableFuture.runAsync(() -> resolveAndQueueTrack(clubId, sender, arg));
             }
             default -> sendSystemChat(clubId, "Unknown command '" + cmd + "'. Available: /suggest, /skip, /vibe <fire|hype|chill|heart>, /queue");
+        }
+    }
+
+    private void resolveAndQueueTrack(String clubId, String sender, String query) {
+        ClubService rmi = rmiHelper.getService();
+        if (rmi == null) {
+            sendSystemChat(clubId, "RMI service unavailable. Cannot suggest track right now.");
+            return;
+        }
+        try {
+            String encoded = URLEncoder.encode(query, StandardCharsets.UTF_8);
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create("https://itunes.apple.com/search?term=" + encoded + "&entity=song&limit=1"))
+                    .timeout(Duration.ofSeconds(5))
+                    .GET()
+                    .build();
+
+            HttpResponse<String> resp = HTTP_CLIENT.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                sendSystemChat(clubId, "Music search failed (HTTP " + resp.statusCode() + ").");
+                return;
+            }
+            JsonNode results = mapper.readTree(resp.body()).path("results");
+            if (!results.isArray() || results.isEmpty()) {
+                sendSystemChat(clubId, "No song match found for \"" + query + "\".");
+                return;
+            }
+
+            JsonNode top = results.get(0);
+            String title = top.path("trackName").asText("Unknown Track");
+            String artist = top.path("artistName").asText("Unknown Artist");
+            String art = top.path("artworkUrl100").asText("").replace("100x100bb", "400x400bb");
+            String preview = top.path("previewUrl").asText("");
+
+            TrackDTO track = new TrackDTO(null, title, artist, art, preview, 30, sender, 1);
+            rmi.suggestTrack(clubId, track);
+            sendSystemChat(clubId, "@" + sender + " queued \"" + title + " - " + artist + "\"");
+        } catch (Exception e) {
+            rmiHelper.invalidate();
+            sendSystemChat(clubId, "Could not suggest \"" + query + "\": " + e.getMessage());
         }
     }
 

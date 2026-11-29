@@ -28,7 +28,7 @@ public interface ClubService extends Remote {
 
     ClubDTO voteSkip(String clubId, String guestHandle) throws RemoteException;
 
-    PlaybackStateDTO advanceTrack(String clubId) throws RemoteException;
+    PlaybackStateDTO advanceTrack(String clubId, String expectedTrackId) throws RemoteException;
 
     Map<String, Integer> triggerHype(String clubId, String tag, String guestHandle) throws RemoteException;
 }
