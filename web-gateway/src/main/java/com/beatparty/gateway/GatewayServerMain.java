@@ -50,15 +50,12 @@ public class GatewayServerMain {
         app.get("/api/health", ctx -> ctx.json(Map.of("status", "ok")));
 
         // List all clubs
-        app.get("/api/clubs", ctx -> {
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.listClubs());
-        });
+        app.get("/api/clubs", ctx -> ctx.json(withRmi(rmiClient, ClubService::listClubs)));
 
         // Get single club details
         app.get("/api/clubs/{id}", ctx -> {
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.getClub(ctx.pathParam("id")));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.getClub(id)));
         });
 
         // Create a new club
@@ -73,8 +70,7 @@ public class GatewayServerMain {
                 ctx.status(400).json(Map.of("error", "Club name is required"));
                 return;
             }
-            ClubService rmi = callWithRetry(rmiClient);
-            ClubDTO created = rmi.createClub(name, genre, description, accentColor);
+            ClubDTO created = withRmi(rmiClient, rmi -> rmi.createClub(name, genre, description, accentColor));
             ctx.status(201).json(created);
         });
 
@@ -85,16 +81,16 @@ public class GatewayServerMain {
                 ctx.status(400).json(Map.of("error", "Guest handle is required"));
                 return;
             }
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.joinClub(ctx.pathParam("id"), guest));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.joinClub(id, guest)));
         });
 
         // Leave club
         app.post("/api/clubs/{id}/leave", ctx -> {
             JsonNode body = mapper.readTree(ctx.body());
             String handle = body.path("handle").asText("");
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.leaveClub(ctx.pathParam("id"), handle));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.leaveClub(id, handle)));
         });
 
         // Suggest / add track to queue
@@ -104,8 +100,8 @@ public class GatewayServerMain {
                 ctx.status(400).json(Map.of("error", "Track title is required"));
                 return;
             }
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.suggestTrack(ctx.pathParam("id"), track));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.suggestTrack(id, track)));
         });
 
         // Vote on queued track (+1 or -1)
@@ -114,17 +110,17 @@ public class GatewayServerMain {
             String trackId = body.path("trackId").asText("");
             String guestHandle = body.path("guestHandle").asText("");
             int delta = body.path("delta").asInt(0);
+            String id = ctx.pathParam("id");
 
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.voteTrack(ctx.pathParam("id"), trackId, guestHandle, delta));
+            ctx.json(withRmi(rmiClient, rmi -> rmi.voteTrack(id, trackId, guestHandle, delta)));
         });
 
         // Vote to skip current track
         app.post("/api/clubs/{id}/skip", ctx -> {
             JsonNode body = mapper.readTree(ctx.body());
             String guestHandle = body.path("guestHandle").asText("");
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.voteSkip(ctx.pathParam("id"), guestHandle));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.voteSkip(id, guestHandle)));
         });
 
         // Trigger hype reaction
@@ -132,8 +128,8 @@ public class GatewayServerMain {
             JsonNode body = mapper.readTree(ctx.body());
             String tag = body.path("tag").asText("hype");
             String guestHandle = body.path("guestHandle").asText("Guest");
-            ClubService rmi = callWithRetry(rmiClient);
-            ctx.json(rmi.triggerHype(ctx.pathParam("id"), tag, guestHandle));
+            String id = ctx.pathParam("id");
+            ctx.json(withRmi(rmiClient, rmi -> rmi.triggerHype(id, tag, guestHandle)));
         });
 
         // WebSocket for Lobby updates
@@ -186,12 +182,17 @@ public class GatewayServerMain {
         System.out.println("==========================================");
     }
 
-    private static ClubService callWithRetry(RmiGatewayClient rmiClient) throws RemoteException {
+    @FunctionalInterface
+    private interface RmiCall<T> {
+        T execute(ClubService service) throws RemoteException;
+    }
+
+    private static <T> T withRmi(RmiGatewayClient rmiClient, RmiCall<T> call) throws RemoteException {
         try {
-            return rmiClient.getService();
+            return call.execute(rmiClient.getService());
         } catch (RemoteException firstFail) {
             rmiClient.invalidate();
-            return rmiClient.getService();
+            return call.execute(rmiClient.getService());
         }
     }
 
@@ -202,10 +203,12 @@ public class GatewayServerMain {
             map.remove(ctx.sessionId());
         }
         SessionInfo owner = sessionOwners.remove(ctx.sessionId());
-        if (owner != null) {
+        if (owner != null && !sessionOwners.containsValue(owner)) {
             try {
-                rmiClient.getService().leaveClub(owner.clubId(), owner.handle());
-            } catch (Exception ignored) {}
+                withRmi(rmiClient, rmi -> rmi.leaveClub(owner.clubId(), owner.handle()));
+            } catch (Exception e) {
+                System.err.println("[Gateway->WS] Failed to remove guest " + owner.handle() + ": " + e.getMessage());
+            }
         }
     }
 

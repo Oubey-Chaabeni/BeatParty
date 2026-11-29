@@ -26,7 +26,7 @@ public class ClientHandler implements Runnable {
     private final RmiClientHelper rmiHelper;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    private PrintWriter out;
+    private volatile PrintWriter out;
     private final Set<String> subscribedClubs = ConcurrentHashMap.newKeySet();
     private volatile boolean subscribeAll = false;
 
@@ -47,6 +47,10 @@ public class ClientHandler implements Runnable {
             this.out = writer;
             String line;
             while ((line = in.readLine()) != null) {
+                if (line.length() > 8192) {
+                    System.err.println("[TCP] Dropped oversized frame from " + remoteAddr);
+                    continue;
+                }
                 if (!line.isBlank()) {
                     handleFrame(line);
                 }
@@ -197,7 +201,14 @@ public class ClientHandler implements Runnable {
                     sendSystemChat(clubId, "Could not fetch queue.");
                 }
             }
-            default -> sendSystemChat(clubId, "Unknown command '" + cmd + "'. Available: /skip, /vibe <fire|hype|chill|heart>, /queue");
+            case "/suggest" -> {
+                if (arg.isBlank()) {
+                    sendSystemChat(clubId, "Usage: /suggest <song name> (or pick a track from the Search bar above).");
+                } else {
+                    sendSystemChat(clubId, "@" + sender + " suggested \"" + arg + "\" — search it above to add to queue.");
+                }
+            }
+            default -> sendSystemChat(clubId, "Unknown command '" + cmd + "'. Available: /suggest, /skip, /vibe <fire|hype|chill|heart>, /queue");
         }
     }
 

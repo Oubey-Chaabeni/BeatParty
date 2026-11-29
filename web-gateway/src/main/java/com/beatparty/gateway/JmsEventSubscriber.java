@@ -24,12 +24,28 @@ public class JmsEventSubscriber {
     private Session session;
     private MessageConsumer queueConsumer;
     private MessageConsumer hypeConsumer;
+    private volatile boolean running = true;
 
     public JmsEventSubscriber(BiConsumer<String, String> eventForwarder) {
         this.eventForwarder = eventForwarder;
     }
 
     public void start() {
+        Thread connector = new Thread(() -> {
+            while (running && !trySubscribe()) {
+                try {
+                    Thread.sleep(5000);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }, "gateway-jms-subscriber");
+        connector.setDaemon(true);
+        connector.start();
+    }
+
+    private boolean trySubscribe() {
         try {
             String brokerOverride = System.getenv("JMS_BROKER_URL");
             Context ctx;
@@ -61,8 +77,11 @@ public class JmsEventSubscriber {
 
             connection.start();
             System.out.println("[Gateway->JMS/JNDI] Subscribed to queueEvents & hypeEvents topics.");
+            return true;
         } catch (Exception e) {
-            System.err.println("[Gateway->JMS/JNDI] Warning: Could not subscribe to ActiveMQ (" + e.getMessage() + ").");
+            System.err.println("[Gateway->JMS/JNDI] ActiveMQ unavailable (" + e.getMessage() + "). Retrying in 5s...");
+            close();
+            return false;
         }
     }
 
@@ -80,6 +99,7 @@ public class JmsEventSubscriber {
     }
 
     public void close() {
+        running = false;
         try {
             if (queueConsumer != null) queueConsumer.close();
             if (hypeConsumer != null) hypeConsumer.close();
