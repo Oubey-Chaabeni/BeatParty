@@ -21,6 +21,10 @@ import java.util.concurrent.ConcurrentHashMap;
 public class ClubServiceImpl extends UnicastRemoteObject implements ClubService {
 
     private static final long serialVersionUID = 1L;
+    private static final int EXPORT_PORT = 1100;
+    private static final int MAX_CLUBS = 50;
+    private static final int MAX_QUEUE_SIZE = 50;
+    private static final Set<String> ALLOWED_HYPE_TAGS = Set.of("fire", "hype", "chill", "heart");
 
     private final Map<String, ClubState> clubs = new ConcurrentHashMap<>();
     private final JmsEventPublisher publisher;
@@ -28,8 +32,8 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     private static class ClubState {
         final ClubDTO dto;
         final Set<String> skipVoters = new HashSet<>();
-        // trackId -> (guestHandle -> +1 or -1)
         final Map<String, Map<String, Integer>> trackVotes = new HashMap<>();
+        long trackStartedNano = System.nanoTime();
 
         ClubState(ClubDTO dto) {
             this.dto = dto;
@@ -41,7 +45,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     }
 
     public ClubServiceImpl(JmsEventPublisher publisher) throws RemoteException {
-        super();
+        super(EXPORT_PORT);
         this.publisher = publisher;
         seedDefaultClubs();
     }
@@ -83,7 +87,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
         List<ClubDTO> result = new ArrayList<>();
         for (ClubState state : clubs.values()) {
             synchronized (state) {
-                result.add(snapshot(state.dto));
+                result.add(snapshot(state));
             }
         }
         return result;
@@ -93,32 +97,48 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     public ClubDTO getClub(String clubId) throws RemoteException {
         ClubState state = requireClub(clubId);
         synchronized (state) {
-            return snapshot(state.dto);
+            return snapshot(state);
         }
     }
 
     @Override
     public ClubDTO createClub(String name, String genre, String description, String accentColor) throws RemoteException {
-        String id = "club-" + UUID.randomUUID().toString().substring(0, 8);
-        ClubDTO dto = new ClubDTO(id, name, genre, description, accentColor);
-        ClubState state = new ClubState(dto);
-        clubs.put(id, state);
+        if (name == null || name.isBlank()) {
+            throw new RemoteException("Club name cannot be empty.");
+        }
+        if (clubs.size() >= MAX_CLUBS) {
+            throw new RemoteException("Maximum active clubs limit reached (" + MAX_CLUBS + ").");
+        }
 
-        ClubDTO snap = snapshot(dto);
+        String id;
+        ClubState state;
+        do {
+            id = "club-" + UUID.randomUUID().toString().substring(0, 8);
+            ClubDTO dto = new ClubDTO(id, name.trim(), genre, description, accentColor);
+            state = new ClubState(dto);
+        } while (clubs.putIfAbsent(id, state) != null);
+
+        ClubDTO snap;
+        synchronized (state) {
+            snap = snapshot(state);
+        }
         publisher.publishQueueEvent("CLUB_CREATED", id, snap);
         return snap;
     }
 
     @Override
     public ClubDTO joinClub(String clubId, GuestDTO guest) throws RemoteException {
+        if (guest == null || guest.getHandle() == null || guest.getHandle().isBlank()) {
+            throw new RemoteException("Guest and guest handle are required.");
+        }
         ClubState state = requireClub(clubId);
         ClubDTO snap;
         synchronized (state) {
             if (!state.dto.getOnlineGuests().contains(guest)) {
-                state.dto.getOnlineGuests().add(guest);
+                state.dto.getOnlineGuests().add(new GuestDTO(guest.getHandle().trim(), guest.getColor()));
             }
             updateListenerMetrics(state);
-            snap = snapshot(state.dto);
+            snap = snapshot(state);
         }
         publisher.publishQueueEvent("GUEST_LIST_UPDATED", clubId, snap);
         return snap;
@@ -126,46 +146,82 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
     @Override
     public ClubDTO leaveClub(String clubId, String guestHandle) throws RemoteException {
+        if (guestHandle == null || guestHandle.isBlank()) {
+            throw new RemoteException("Guest handle is required.");
+        }
         ClubState state = requireClub(clubId);
         ClubDTO snap;
+        boolean trackAdvanced = false;
+
         synchronized (state) {
-            state.dto.getOnlineGuests().removeIf(g -> g.getHandle().equals(guestHandle));
+            state.dto.getOnlineGuests().removeIf(g -> guestHandle.equals(g.getHandle()));
             state.skipVoters.remove(guestHandle);
+            state.dto.setSkipVotes(state.skipVoters.size());
+
+            boolean votesChanged = false;
+            for (TrackDTO t : state.dto.getQueue()) {
+                Map<String, Integer> voters = state.trackVotes.get(t.getId());
+                if (voters != null) {
+                    Integer removedVote = voters.remove(guestHandle);
+                    if (removedVote != null) {
+                        t.setScore(t.getScore() - removedVote);
+                        votesChanged = true;
+                    }
+                }
+            }
+            if (votesChanged) {
+                sortQueue(state.dto.getQueue());
+            }
+
             updateListenerMetrics(state);
-            snap = snapshot(state.dto);
+
+            if (state.dto.getCurrentTrack() != null
+                    && state.dto.getSkipVotes() > 0
+                    && state.dto.getSkipVotes() >= state.dto.getSkipThreshold()) {
+                advanceInternal(state);
+                trackAdvanced = true;
+            }
+            snap = snapshot(state);
         }
-        publisher.publishQueueEvent("GUEST_LIST_UPDATED", clubId, snap);
+        publisher.publishQueueEvent(trackAdvanced ? "TRACK_CHANGED" : "GUEST_LIST_UPDATED", clubId, snap);
         return snap;
     }
 
     @Override
     public ClubDTO suggestTrack(String clubId, TrackDTO track) throws RemoteException {
+        if (track == null || track.getTitle() == null || track.getTitle().isBlank()) {
+            throw new RemoteException("Track title is required.");
+        }
         ClubState state = requireClub(clubId);
         ClubDTO snap;
         synchronized (state) {
-            if (track.getId() == null || track.getId().isBlank()) {
-                track.setId(UUID.randomUUID().toString().substring(0, 8));
+            if (state.dto.getQueue().size() >= MAX_QUEUE_SIZE) {
+                throw new RemoteException("Queue is full (" + MAX_QUEUE_SIZE + " tracks max).");
             }
-            if (track.getDurationSec() <= 0) {
-                track.setDurationSec(30);
+
+            TrackDTO entry = copyTrack(track);
+            entry.setId("trk-" + UUID.randomUUID().toString().substring(0, 8));
+            if (entry.getDurationSec() <= 0) {
+                entry.setDurationSec(30);
             }
-            track.setScore(1);
+            entry.setScore(1);
 
             if (state.dto.getCurrentTrack() == null) {
-                state.dto.setCurrentTrack(track);
+                state.dto.setCurrentTrack(entry);
+                state.trackStartedNano = System.nanoTime();
                 state.dto.setElapsedSec(0);
                 state.skipVoters.clear();
                 state.dto.setSkipVotes(0);
             } else {
-                state.dto.getQueue().add(track);
+                state.dto.getQueue().add(entry);
                 Map<String, Integer> voters = new HashMap<>();
-                if (track.getSuggestedBy() != null) {
-                    voters.put(track.getSuggestedBy(), 1);
+                if (entry.getSuggestedBy() != null && !entry.getSuggestedBy().isBlank()) {
+                    voters.put(entry.getSuggestedBy(), 1);
                 }
-                state.trackVotes.put(track.getId(), voters);
+                state.trackVotes.put(entry.getId(), voters);
                 sortQueue(state.dto.getQueue());
             }
-            snap = snapshot(state.dto);
+            snap = snapshot(state);
         }
         publisher.publishQueueEvent("QUEUE_UPDATED", clubId, snap);
         return snap;
@@ -173,8 +229,11 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
     @Override
     public ClubDTO voteTrack(String clubId, String trackId, String guestHandle, int delta) throws RemoteException {
+        if (guestHandle == null || guestHandle.isBlank()) {
+            throw new RemoteException("Guest handle is required.");
+        }
         if (delta != 1 && delta != -1) {
-            throw new RemoteException("Vote delta must be +1 or -1");
+            throw new RemoteException("Vote delta must be +1 or -1.");
         }
         ClubState state = requireClub(clubId);
         ClubDTO snap;
@@ -186,7 +245,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
             Map<String, Integer> voters = state.trackVotes.computeIfAbsent(trackId, k -> new HashMap<>());
             int oldVote = voters.getOrDefault(guestHandle, 0);
-            int newVote = (oldVote == delta) ? 0 : delta; // Toggle off if clicking same button again
+            int newVote = (oldVote == delta) ? 0 : delta;
 
             if (newVote == 0) {
                 voters.remove(guestHandle);
@@ -196,7 +255,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
             target.setScore(target.getScore() + (newVote - oldVote));
             sortQueue(state.dto.getQueue());
-            snap = snapshot(state.dto);
+            snap = snapshot(state);
         }
         publisher.publishQueueEvent("QUEUE_UPDATED", clubId, snap);
         return snap;
@@ -204,6 +263,9 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
     @Override
     public ClubDTO voteSkip(String clubId, String guestHandle) throws RemoteException {
+        if (guestHandle == null || guestHandle.isBlank()) {
+            throw new RemoteException("Guest handle is required.");
+        }
         ClubState state = requireClub(clubId);
         ClubDTO snap;
         boolean skipped = false;
@@ -217,20 +279,26 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
                     skipped = true;
                 }
             }
-            snap = snapshot(state.dto);
+            snap = snapshot(state);
         }
         publisher.publishQueueEvent(skipped ? "TRACK_CHANGED" : "SKIP_VOTE_UPDATED", clubId, snap);
         return snap;
     }
 
     @Override
-    public PlaybackStateDTO advanceTrack(String clubId) throws RemoteException {
+    public PlaybackStateDTO advanceTrack(String clubId, String expectedTrackId) throws RemoteException {
         ClubState state = requireClub(clubId);
         ClubDTO snap;
         PlaybackStateDTO playback;
+        boolean advanced = false;
+
         synchronized (state) {
-            advanceInternal(state);
-            snap = snapshot(state.dto);
+            TrackDTO current = state.dto.getCurrentTrack();
+            if (expectedTrackId == null || (current != null && expectedTrackId.equals(current.getId()))) {
+                advanceInternal(state);
+                advanced = true;
+            }
+            snap = snapshot(state);
             playback = new PlaybackStateDTO(
                     clubId,
                     snap.getCurrentTrack(),
@@ -240,21 +308,27 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
                     snap.getSkipThreshold()
             );
         }
-        publisher.publishQueueEvent("TRACK_CHANGED", clubId, snap);
+        if (advanced) {
+            publisher.publishQueueEvent("TRACK_CHANGED", clubId, snap);
+        }
         return playback;
     }
 
     @Override
     public Map<String, Integer> triggerHype(String clubId, String tag, String guestHandle) throws RemoteException {
+        String normalized = (tag == null) ? "" : tag.trim().toLowerCase();
+        if (!ALLOWED_HYPE_TAGS.contains(normalized)) {
+            throw new RemoteException("Unsupported hype tag: " + tag);
+        }
         ClubState state = requireClub(clubId);
         Map<String, Integer> countsCopy;
         synchronized (state) {
             Map<String, Integer> counts = state.dto.getHypeCounts();
-            counts.merge(tag, 1, Integer::sum);
+            counts.merge(normalized, 1, Integer::sum);
             countsCopy = new HashMap<>(counts);
         }
         Map<String, Object> hypePayload = new HashMap<>();
-        hypePayload.put("tag", tag);
+        hypePayload.put("tag", normalized);
         hypePayload.put("guest", guestHandle);
         hypePayload.put("counts", countsCopy);
         publisher.publishHypeEvent("HYPE_TRIGGERED", clubId, hypePayload);
@@ -264,6 +338,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     private void advanceInternal(ClubState state) {
         state.skipVoters.clear();
         state.dto.setSkipVotes(0);
+        state.trackStartedNano = System.nanoTime();
         state.dto.setElapsedSec(0);
 
         List<TrackDTO> queue = state.dto.getQueue();
@@ -294,16 +369,42 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
         return state;
     }
 
-    // Defensive deep-ish snapshot so RMI serialization never hits ConcurrentModificationException
-    private ClubDTO snapshot(ClubDTO src) {
+    private TrackDTO copyTrack(TrackDTO src) {
+        if (src == null) return null;
+        return new TrackDTO(
+                src.getId(),
+                src.getTitle(),
+                src.getArtist(),
+                src.getAlbumArtUrl(),
+                src.getPreviewUrl(),
+                src.getDurationSec(),
+                src.getSuggestedBy(),
+                src.getScore()
+        );
+    }
+
+    private ClubDTO snapshot(ClubState state) {
+        ClubDTO src = state.dto;
         ClubDTO copy = new ClubDTO(src.getId(), src.getName(), src.getGenre(), src.getDescription(), src.getAccentColor());
         copy.setListenerCount(src.getListenerCount());
-        copy.setOnlineGuests(new ArrayList<>(src.getOnlineGuests()));
-        copy.setCurrentTrack(src.getCurrentTrack());
-        copy.setElapsedSec(src.getElapsedSec());
+        List<GuestDTO> guestsCopy = new ArrayList<>();
+        for (GuestDTO g : src.getOnlineGuests()) {
+            guestsCopy.add(new GuestDTO(g.getHandle(), g.getColor()));
+        }
+        copy.setOnlineGuests(guestsCopy);
+        TrackDTO currentCopy = copyTrack(src.getCurrentTrack());
+        copy.setCurrentTrack(currentCopy);
+        int elapsed = (currentCopy != null)
+                ? (int) Math.max(0L, (System.nanoTime() - state.trackStartedNano) / 1_000_000_000L)
+                : 0;
+        copy.setElapsedSec(elapsed);
         copy.setSkipVotes(src.getSkipVotes());
         copy.setSkipThreshold(src.getSkipThreshold());
-        copy.setQueue(new ArrayList<>(src.getQueue()));
+        List<TrackDTO> queueCopy = new ArrayList<>();
+        for (TrackDTO t : src.getQueue()) {
+            queueCopy.add(copyTrack(t));
+        }
+        copy.setQueue(queueCopy);
         copy.setHypeCounts(new ConcurrentHashMap<>(src.getHypeCounts()));
         return copy;
     }
