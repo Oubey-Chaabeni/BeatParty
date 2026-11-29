@@ -12,8 +12,10 @@ import javax.jms.TextMessage;
 import javax.jms.Topic;
 import javax.naming.Context;
 import javax.naming.InitialContext;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Properties;
 
 public class JmsEventPublisher {
 
@@ -22,11 +24,25 @@ public class JmsEventPublisher {
     private Session session;
     private MessageProducer queueProducer;
     private MessageProducer hypeProducer;
-    private boolean connected = false;
+    private volatile boolean connected = false;
 
     public void init() {
         try {
-            Context ctx = new InitialContext(); // Reads jndi.properties from classpath
+            String brokerOverride = System.getenv("JMS_BROKER_URL");
+            Context ctx;
+            if (brokerOverride != null && !brokerOverride.isBlank()) {
+                Properties props = new Properties();
+                try (InputStream is = getClass().getClassLoader().getResourceAsStream("jndi.properties")) {
+                    if (is != null) {
+                        props.load(is);
+                    }
+                }
+                props.setProperty(Context.PROVIDER_URL, brokerOverride);
+                ctx = new InitialContext(props);
+            } else {
+                ctx = new InitialContext(); // Reads jndi.properties from classpath
+            }
+
             ConnectionFactory factory = (ConnectionFactory) ctx.lookup("ConnectionFactory");
             Topic queueTopic = (Topic) ctx.lookup("queueEvents");
             Topic hypeTopic = (Topic) ctx.lookup("hypeEvents");
