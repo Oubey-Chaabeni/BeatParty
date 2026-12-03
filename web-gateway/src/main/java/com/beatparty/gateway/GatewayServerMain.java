@@ -125,7 +125,15 @@ public class GatewayServerMain {
                 return;
             }
             String id = ctx.pathParam("id");
-            ctx.json(withRmi(rmiClient, rmi -> rmi.suggestTrack(id, track)));
+            ClubDTO updated = withRmi(rmiClient, rmi -> rmi.suggestTrack(id, track));
+            String by = (track.getSuggestedBy() != null && !track.getSuggestedBy().isBlank())
+                    ? track.getSuggestedBy()
+                    : "Guest";
+            String artist = (track.getArtist() != null && !track.getArtist().isBlank())
+                    ? " - " + track.getArtist()
+                    : "";
+            socketClient.sendSystemChat(id, by + " queued \"" + track.getTitle() + artist + "\"");
+            ctx.json(updated);
         });
 
         // Vote on queued track (+1 or -1)

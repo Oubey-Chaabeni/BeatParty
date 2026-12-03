@@ -86,6 +86,21 @@ public class SocketGatewayClient {
         }
     }
 
+    public synchronized void sendSystemChat(String clubId, String content) {
+        if (out == null) {
+            return;
+        }
+        try {
+            Map<String, Object> frame = new HashMap<>();
+            frame.put("type", "SYSTEM_CHAT");
+            frame.put("clubId", clubId);
+            frame.put("content", content);
+            out.println(mapper.writeValueAsString(frame));
+        } catch (Exception e) {
+            System.err.println("[Gateway->TCP] Failed to send system chat: " + e.getMessage());
+        }
+    }
+
     public void stop() {
         running = false;
     }
