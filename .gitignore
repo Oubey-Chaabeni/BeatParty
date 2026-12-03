@@ -13,10 +13,18 @@ hs_err_pid*
 .project
 .classpath
 
+# Environment & Secrets (never commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+ngrok.yml
+
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
-frontend/.env
 
 # OS
 .DS_Store
