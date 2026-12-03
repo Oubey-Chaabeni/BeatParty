@@ -51,8 +51,8 @@ public class ClientHandler implements Runnable {
         String remoteAddr = socket.getRemoteSocketAddress().toString();
         System.out.println("[TCP] Client connected: " + remoteAddr);
         try (
-            BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
-            PrintWriter writer = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true)
+                BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                PrintWriter writer = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true)
         ) {
             this.out = writer;
             String line;
@@ -92,6 +92,13 @@ public class ClientHandler implements Runnable {
                     }
                 }
                 case "CHAT" -> handleChat(node);
+                case "SYSTEM_CHAT" -> {
+                    String clubId = node.path("clubId").asText("");
+                    String content = node.path("content").asText("");
+                    if (!clubId.isBlank() && !content.isBlank()) {
+                        sendSystemChat(clubId, content);
+                    }
+                }
                 default -> System.err.println("[TCP] Unknown frame type: " + type);
             }
         } catch (Exception e) {
@@ -200,7 +207,7 @@ public class ClientHandler implements Runnable {
                         for (int i = 0; i < limit; i++) {
                             TrackDTO t = q.get(i);
                             sb.append("#").append(i + 1).append(" ")
-                              .append(t.getTitle()).append(" (").append(t.getScore()).append(")");
+                                    .append(t.getTitle()).append(" (").append(t.getScore()).append(")");
                             if (i < limit - 1) sb.append(" | ");
                         }
                         sendSystemChat(clubId, sb.toString());
@@ -215,13 +222,13 @@ public class ClientHandler implements Runnable {
                     sendSystemChat(clubId, "Usage: /suggest <song name>");
                     return;
                 }
-                CompletableFuture.runAsync(() -> resolveAndQueueTrack(clubId, sender, arg));
+                CompletableFuture.runAsync(() -> resolveAndQueueTrack(clubId, sender, senderColor, arg));
             }
             default -> sendSystemChat(clubId, "Unknown command '" + cmd + "'. Available: /suggest, /skip, /vibe <fire|hype|chill|heart>, /queue");
         }
     }
 
-    private void resolveAndQueueTrack(String clubId, String sender, String query) {
+    private void resolveAndQueueTrack(String clubId, String sender, String senderColor, String query) {
         ClubService rmi = rmiHelper.getService();
         if (rmi == null) {
             sendSystemChat(clubId, "RMI service unavailable. Cannot suggest track right now.");
@@ -253,6 +260,7 @@ public class ClientHandler implements Runnable {
             String preview = top.path("previewUrl").asText("");
 
             TrackDTO track = new TrackDTO(null, title, artist, art, preview, 30, sender, 1);
+            track.setSuggestedByColor(senderColor);
             rmi.suggestTrack(clubId, track);
             sendSystemChat(clubId, "@" + sender + " queued \"" + title + " - " + artist + "\"");
         } catch (Exception e) {
