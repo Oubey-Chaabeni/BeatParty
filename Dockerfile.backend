@@ -1,0 +1,24 @@
+FROM maven:3.9-eclipse-temurin-17 AS build
+WORKDIR /app
+
+COPY pom.xml .
+COPY common/pom.xml common/
+COPY rmi-server/pom.xml rmi-server/
+COPY socket-server/pom.xml socket-server/
+COPY web-gateway/pom.xml web-gateway/
+
+COPY common/src common/src
+COPY rmi-server/src rmi-server/src
+COPY socket-server/src socket-server/src
+COPY web-gateway/src web-gateway/src
+
+RUN mvn -B install -DskipTests dependency:copy-dependencies -DincludeScope=runtime -DoutputDirectory=target/deps
+
+FROM eclipse-temurin:17-jre-alpine
+WORKDIR /app
+
+COPY --from=build /app/rmi-server/target /app/rmi-server/target
+COPY --from=build /app/socket-server/target /app/socket-server/target
+COPY --from=build /app/web-gateway/target /app/web-gateway/target
+
+EXPOSE 1099 1100 9090 8080

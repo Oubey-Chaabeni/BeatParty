@@ -80,7 +80,7 @@ public class JmsEventSubscriber {
             return true;
         } catch (Exception e) {
             System.err.println("[Gateway->JMS/JNDI] ActiveMQ unavailable (" + e.getMessage() + "). Retrying in 5s...");
-            close();
+            closeConnections();
             return false;
         }
     }
@@ -98,13 +98,17 @@ public class JmsEventSubscriber {
         }
     }
 
-    public void close() {
-        running = false;
+    private void closeConnections() {
         try {
             if (queueConsumer != null) queueConsumer.close();
             if (hypeConsumer != null) hypeConsumer.close();
             if (session != null) session.close();
             if (connection != null) connection.close();
         } catch (JMSException ignored) {}
+    }
+
+    public void close() {
+        running = false;
+        closeConnections();
     }
 }

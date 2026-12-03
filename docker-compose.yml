@@ -3,6 +3,77 @@ services:
     image: apache/activemq-classic:5.18.4
     container_name: beatparty-activemq
     ports:
-      - "61616:61616"   # OpenWire JMS port
-      - "8161:8161"     # ActiveMQ Web Console
+      - "61616:61616"
+      - "8161:8161"
+    restart: unless-stopped
+
+  rmi-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: beatparty-rmi
+    working_dir: /app/rmi-server
+    command: >
+      java -Djava.rmi.server.hostname=rmi-server
+      -cp "target/classes:target/deps/*"
+      com.beatparty.rmi.RmiServerMain
+    environment:
+      JMS_BROKER_URL: tcp://activemq:61616
+    ports:
+      - "1099:1099"
+      - "1100:1100"
+    depends_on:
+      - activemq
+    restart: unless-stopped
+
+  socket-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: beatparty-socket
+    working_dir: /app/socket-server
+    command: >
+      java -cp "target/classes:target/deps/*"
+      com.beatparty.socket.SocketServerMain
+    environment:
+      RMI_HOST: rmi-server
+      RMI_PORT: "1099"
+    ports:
+      - "9090:9090"
+    depends_on:
+      - rmi-server
+    restart: unless-stopped
+
+  web-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: beatparty-gateway
+    working_dir: /app/web-gateway
+    command: >
+      java -cp "target/classes:target/deps/*"
+      com.beatparty.gateway.GatewayServerMain
+    environment:
+      RMI_HOST: rmi-server
+      RMI_PORT: "1099"
+      SOCKET_HOST: socket-server
+      SOCKET_PORT: "9090"
+      JMS_BROKER_URL: tcp://activemq:61616
+    ports:
+      - "8080:8080"
+    depends_on:
+      - activemq
+      - rmi-server
+      - socket-server
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: beatparty-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - web-gateway
     restart: unless-stopped
