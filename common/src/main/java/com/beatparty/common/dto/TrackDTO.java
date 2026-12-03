@@ -1,6 +1,8 @@
 package com.beatparty.common.dto;
 
 import java.io.Serializable;
+import java.util.HashMap;
+import java.util.Map;
 
 public class TrackDTO implements Serializable {
     private static final long serialVersionUID = 1L;
@@ -12,7 +14,10 @@ public class TrackDTO implements Serializable {
     private String previewUrl;
     private int durationSec;
     private String suggestedBy;
+    private String suggestedByColor;
     private int score;
+    private long addedOrder;
+    private Map<String, Integer> userVotes = new HashMap<>();
 
     public TrackDTO() {}
 
@@ -49,6 +54,17 @@ public class TrackDTO implements Serializable {
     public String getSuggestedBy() { return suggestedBy; }
     public void setSuggestedBy(String suggestedBy) { this.suggestedBy = suggestedBy; }
 
+    public String getSuggestedByColor() { return suggestedByColor; }
+    public void setSuggestedByColor(String suggestedByColor) { this.suggestedByColor = suggestedByColor; }
+
     public int getScore() { return score; }
     public void setScore(int score) { this.score = score; }
+
+    public long getAddedOrder() { return addedOrder; }
+    public void setAddedOrder(long addedOrder) { this.addedOrder = addedOrder; }
+
+    public Map<String, Integer> getUserVotes() { return userVotes; }
+    public void setUserVotes(Map<String, Integer> userVotes) {
+        this.userVotes = (userVotes != null) ? userVotes : new HashMap<>();
+    }
 }

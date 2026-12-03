@@ -33,7 +33,9 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
         final ClubDTO dto;
         final Set<String> skipVoters = new HashSet<>();
         final Map<String, Map<String, Integer>> trackVotes = new HashMap<>();
+        final Map<String, Set<String>> hypeVoters = new HashMap<>();
         long trackStartedNano = System.nanoTime();
+        long nextTrackOrder = 1L;
 
         ClubState(ClubDTO dto) {
             this.dto = dto;
@@ -201,24 +203,29 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
             TrackDTO entry = copyTrack(track);
             entry.setId("trk-" + UUID.randomUUID().toString().substring(0, 8));
+            entry.setAddedOrder(state.nextTrackOrder++);
             if (entry.getDurationSec() <= 0) {
                 entry.setDurationSec(30);
             }
-            entry.setScore(1);
 
             if (state.dto.getCurrentTrack() == null) {
+                entry.setScore(1);
                 state.dto.setCurrentTrack(entry);
                 state.trackStartedNano = System.nanoTime();
                 state.dto.setElapsedSec(0);
                 state.skipVoters.clear();
                 state.dto.setSkipVotes(0);
             } else {
-                state.dto.getQueue().add(entry);
                 Map<String, Integer> voters = new HashMap<>();
                 if (entry.getSuggestedBy() != null && !entry.getSuggestedBy().isBlank()) {
                     voters.put(entry.getSuggestedBy(), 1);
+                    entry.setScore(1);
+                } else {
+                    entry.setScore(0);
                 }
+                entry.setUserVotes(new HashMap<>(voters));
                 state.trackVotes.put(entry.getId(), voters);
+                state.dto.getQueue().add(entry);
                 sortQueue(state.dto.getQueue());
             }
             snap = snapshot(state);
@@ -316,6 +323,9 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
     @Override
     public Map<String, Integer> triggerHype(String clubId, String tag, String guestHandle) throws RemoteException {
+        if (guestHandle == null || guestHandle.isBlank()) {
+            throw new RemoteException("Guest handle is required.");
+        }
         String normalized = (tag == null) ? "" : tag.trim().toLowerCase();
         if (!ALLOWED_HYPE_TAGS.contains(normalized)) {
             throw new RemoteException("Unsupported hype tag: " + tag);
@@ -324,7 +334,14 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
         Map<String, Integer> countsCopy;
         synchronized (state) {
             Map<String, Integer> counts = state.dto.getHypeCounts();
-            counts.merge(normalized, 1, Integer::sum);
+            Set<String> voters = state.hypeVoters.computeIfAbsent(normalized, k -> new HashSet<>());
+            if (voters.add(guestHandle)) {
+                counts.merge(normalized, 1, Integer::sum);
+            } else {
+                voters.remove(guestHandle);
+                int next = Math.max(0, counts.getOrDefault(normalized, 0) - 1);
+                counts.put(normalized, next);
+            }
             countsCopy = new HashMap<>(counts);
         }
         Map<String, Object> hypePayload = new HashMap<>();
@@ -338,6 +355,10 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     private void advanceInternal(ClubState state) {
         state.skipVoters.clear();
         state.dto.setSkipVotes(0);
+        state.hypeVoters.clear();
+        for (String key : ALLOWED_HYPE_TAGS) {
+            state.dto.getHypeCounts().put(key, 0);
+        }
         state.trackStartedNano = System.nanoTime();
         state.dto.setElapsedSec(0);
 
@@ -358,7 +379,9 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
     }
 
     private void sortQueue(List<TrackDTO> queue) {
-        queue.sort(Comparator.comparingInt(TrackDTO::getScore).reversed());
+        queue.sort(Comparator.comparingInt(TrackDTO::getScore)
+                .reversed()
+                .thenComparingLong(TrackDTO::getAddedOrder));
     }
 
     private ClubState requireClub(String clubId) throws RemoteException {
@@ -371,7 +394,7 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
 
     private TrackDTO copyTrack(TrackDTO src) {
         if (src == null) return null;
-        return new TrackDTO(
+        TrackDTO copy = new TrackDTO(
                 src.getId(),
                 src.getTitle(),
                 src.getArtist(),
@@ -381,6 +404,10 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
                 src.getSuggestedBy(),
                 src.getScore()
         );
+        copy.setSuggestedByColor(src.getSuggestedByColor());
+        copy.setAddedOrder(src.getAddedOrder());
+        copy.setUserVotes(src.getUserVotes() != null ? new HashMap<>(src.getUserVotes()) : new HashMap<>());
+        return copy;
     }
 
     private ClubDTO snapshot(ClubState state) {
@@ -402,7 +429,12 @@ public class ClubServiceImpl extends UnicastRemoteObject implements ClubService 
         copy.setSkipThreshold(src.getSkipThreshold());
         List<TrackDTO> queueCopy = new ArrayList<>();
         for (TrackDTO t : src.getQueue()) {
-            queueCopy.add(copyTrack(t));
+            TrackDTO tCopy = copyTrack(t);
+            Map<String, Integer> voters = state.trackVotes.get(t.getId());
+            if (voters != null) {
+                tCopy.setUserVotes(new HashMap<>(voters));
+            }
+            queueCopy.add(tCopy);
         }
         copy.setQueue(queueCopy);
         copy.setHypeCounts(new ConcurrentHashMap<>(src.getHypeCounts()));
