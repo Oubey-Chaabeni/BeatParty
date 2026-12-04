@@ -152,5 +152,5 @@ cd frontend && npm install && npm run dev
 
 ## Team
 
-- **Oubey Chaabeni (`@Oubey-Chaabeni`)** — Architecture, `common/` contracts, `rmi-server`, `web-gateway`, React frontend, and ngrok/Nginx proxy integration
-- **Aymen Mejdoub (`@aymen-mejdoub`)** — `socket-server`, JNDI/ActiveMQ integration, Docker orchestration, PR reviews, and documentation
+- **Oubey Chaabeni (`@Oubey-Chaabeni`)** — Distributed Java backend (`common/`, `rmi-server/`, `socket-server/`, `web-gateway/`), JNDI/ActiveMQ event bus, Nginx reverse proxy, Docker orchestration, and ngrok setup
+- **Aymen Mejdoub (`@aymen-mejdoub`)** — React frontend (`frontend/`), UI/UX components, backend fixes and edge-case hardening, PR reviews, and documentation
